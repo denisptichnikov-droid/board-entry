@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://api.github.com https://raw.githubusercontent.com https://*.tunl.online; base-uri 'none'; form-action 'none'; object-src 'none'">
+<link rel="icon" href="data:,">
+<title>Вход на доску</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;color:#18284b;font-family:system-ui,-apple-system,sans-serif;background-color:#f6f9ff;background-image:linear-gradient(#dce5f580 1px,transparent 1px),linear-gradient(90deg,#dce5f580 1px,transparent 1px);background-size:28px 28px}
+main{width:min(90vw,420px);border:1px solid #dfe6f5;border-radius:22px;padding:38px 26px;background:#fff;box-shadow:0 12px 40px #223a7112;text-align:center}
+svg{color:#4052da}h1{font-size:23px;margin:14px 0 8px;letter-spacing:-.6px}p{color:#506481;line-height:1.55;margin:0 auto;font-size:15px;max-width:330px}button{margin-top:22px;border:none;padding:13px 22px;background:#4052da;color:white;border-radius:11px;font:inherit;cursor:pointer}button:focus-visible{outline:3px solid #8da3f5;outline-offset:3px}
+@media(prefers-reduced-motion:no-preference){main[aria-busy=true] path{stroke-dasharray:105;animation:draw 1.6s ease infinite alternate}@keyframes draw{0%{stroke-dashoffset:95}100%{stroke-dashoffset:0}}}
+</style>
+</head>
+<body>
+<main aria-live="polite">
+<svg width="64" height="48" viewBox="0 0 64 48" fill="none" aria-hidden="true"><rect x="1" y="1" width="62" height="46" rx="12" fill="#eef2ff"/><path d="M12 32 Q24 1 32 24 T52 15" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>
+<h1>Открываем доску</h1>
+<p>Проверяем связь с компьютером преподавателя…</p>
+<button hidden>Проверить ещё раз</button>
+<noscript>Чтобы перейти к уроку, разрешите JavaScript в браузере.</noscript>
+</main>
+<script>
+'use strict';
+const app=document.querySelector('main'), title=document.querySelector('h1'), note=document.querySelector('p'), retry=document.querySelector('button');
+const verifier='MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMoM+yTcMfZSBXLXiG4HdZiT7T9A4Pp/sNQAtqWUlVKT6PtBHfFr19JVXN7Elyln61qisoaFO7m+BT8SvfAET4g==';
+const official='https://api.github.com/repos/denisptichnikov-droid/board-entry/contents/address.json?ref=live';
+const mirror='https://raw.githubusercontent.com/denisptichnikov-droid/board-entry/live/address.json';
+const allowed = value => typeof value==='string' && /^https:\/\/[a-z0-9-]{1,63}\.tunl\.online$/.test(value);
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const hex=/^[a-f0-9]{64}$/;
+function destination(){
+ const params=new URLSearchParams(location.hash.slice(1));
+ const board=params.get('board'), key=params.get('key'), teacher=params.get('teacher'), file=params.get('file');
+ const count=Array.from(params).length;
+ if(count===1 && hex.test(teacher))return '/#teacher='+teacher;
+ if(count===1 && uuid.test(file))return '/api/homework-file?token='+file;
+ if(count===2 && uuid.test(board)){
+  if(hex.test(key))return '/?board='+board+'#key='+key;
+  if(hex.test(teacher))return '/?board='+board+'#teacher='+teacher;
+ }
+ return '';
+}
+const decode=value=>Uint8Array.from(atob(value),ch=>ch.charCodeAt(0));
+async function get(url,headers={}){
+ const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),6500);
+ try{
+  const response=await fetch(url,{headers,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal});
+  if(!response.ok)throw Error();
+  return await response.json();
+ }finally{clearTimeout(timer)}
+}
+async function resolveBoard(source,verificationKey){
+ const api=source===official;
+ const info=await get(source+(api?'&':'?')+'v='+Math.floor(Date.now()/10000),api?{Accept:'application/vnd.github.raw+json'}:{});
+ const {url}=info;
+ if(!allowed(url))throw Error();
+ const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ const proof=await get(url+'/api/entry?nonce='+nonce);
+ const message=new TextEncoder().encode('board-address-v1\n'+url+'\n'+nonce);
+ if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},verificationKey,decode(proof.signature),message))throw Error();
+ return url;
+}
+let attempts=0, timer, busy=false;
+async function enter(){
+ if(busy)return;
+ clearTimeout(timer);
+ const target=destination();
+ if(!target||window.top!==window){
+  title.textContent='Нужна полная ссылка';
+  note.textContent='Откройте приглашение преподавателя целиком в браузере. Для своего планшета скопируйте личную ссылку на компьютере.';
+  return;
+ }
+ busy=true;retry.hidden=true;app.setAttribute('aria-busy','true');
+ title.textContent='Открываем доску';note.textContent='Проверяем связь с компьютером преподавателя…';
+ try{
+  const key=await crypto.subtle.importKey('spki',decode(verifier),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  const origin=await Promise.any([resolveBoard(official,key),resolveBoard(mirror,key)]);
+  if(target===destination())location.replace(origin+target);
+ }catch{
+  title.textContent='Ждём подключения';
+  note.textContent='Пока нет связи с доской. Когда преподаватель запустит сервер, эта страница откроет урок автоматически.';
+  if(++attempts>=8)note.textContent='Доска пока недоступна. Проверьте подключение к интернету и уточните, запущена ли доска у преподавателя.';
+  else timer=setTimeout(enter,Math.min(45000,attempts*6000));
+  retry.hidden=false;
+ }finally{busy=false;app.setAttribute('aria-busy','false')}
+}
+retry.onclick=()=>{attempts=0;enter()};
+window.addEventListener('online',()=>{attempts=0;enter()});
+window.addEventListener('hashchange',()=>location.reload());
+enter();
+</script>
+</body>
+</html>
